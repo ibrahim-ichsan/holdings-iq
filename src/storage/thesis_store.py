@@ -10,7 +10,10 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 
+from config.demo_mode import is_public_demo
 from config.metrics import METRICS
+from src.demo.session_state import (
+    get_demo_theses, init_demo_theses, reset_demo_theses, set_demo_theses)
 from src.storage.json_io import read_json, write_json_atomic
 from src.storage.portfolio_store import load_portfolio
 from src.validation.thesis_rules import (
@@ -86,6 +89,9 @@ def validate_thesis(draft):
             if check.status in PROVIDER_FAILURES:
                 error = (f"Could not verify {clean['ticker']}. "
                          "Please check your internet connection and try again.")
+            elif is_public_demo():
+                error = (f"{clean['ticker']} was not found in the supported US company directory. "
+                         "Choose a company from the picker.")
             else:
                 error = (f"{clean['ticker']} was not recognised as a US-listed stock "
                          "priced in USD. Please check the ticker.")
@@ -154,7 +160,10 @@ def initialize_theses():
     """First run: copy the demo theses if no user file exists. Never overwrites.
 
     Returns True if the user file is in place.
+    In public demo mode, initializes session-isolated synthetic theses without disk writes.
     """
+    if is_public_demo():
+        return init_demo_theses()
     try:
         USER_DIR.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -170,6 +179,8 @@ def initialize_theses():
 
 def load_theses():
     """Read-only. Every version of every thesis, or None if the user file is missing or invalid."""
+    if is_public_demo():
+        return get_demo_theses()
     return _read_theses(USER_PATH)
 
 
@@ -223,18 +234,47 @@ def save_thesis(ticker, text, rules, status):
     record = {"ticker": draft["ticker"], "version": latest["version"] + 1 if latest else 1,
               "status": draft["status"], "text": draft["text"], "rules": draft["rules"],
               "created": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    if is_public_demo():
+        return record if set_demo_theses(records + [record]) else None
     if not write_json_atomic(USER_PATH, records + [record]):
         return None
     return record
 
 
+def replace_all_theses(records):
+    """Validate and atomically replace all saved thesis versions (used by JSON restore).
+
+    Returns True on success, False if any record is invalid or versions are non-consecutive.
+    """
+    if not isinstance(records, list):
+        logger.error("replace_all_theses expects a list of thesis records.")
+        return False
+    cleaned = []
+    for item in records:
+        clean, error = _clean_record(item)
+        if error:
+            logger.error("Theses not replaced: %s", error)
+            return False
+        cleaned.append(clean)
+    if not _versions_are_consecutive(cleaned):
+        logger.error("Theses not replaced: missing or repeated version numbers.")
+        return False
+    if is_public_demo():
+        return set_demo_theses(cleaned)
+    return write_json_atomic(USER_PATH, cleaned)
+
+
 def clear_theses():
     """Delete every thesis and every version. The UI must confirm first."""
+    if is_public_demo():
+        return set_demo_theses([])
     return write_json_atomic(USER_PATH, [])
 
 
 def reset_theses_to_demo():
     """Replace the user theses with the demo theses. The UI must confirm first."""
+    if is_public_demo():
+        return reset_demo_theses()
     demo = _read_theses(DEMO_PATH)
     if demo is None:
         return False

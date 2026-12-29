@@ -1,0 +1,16 @@
+# CPU-only dependencies for the HoldingsIQ public portfolio demo (Phase 2B).
+# Includes yfinance, google-genai, and transformers/safetensors for pinned CPU ProsusAI/finbert.
+# Install CPU-only PyTorch separately before this file (see Dockerfile):
+#   pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu
+# Excludes CUDA and edgartools.
+altair==6.4.0
+google-genai==3.12.0
+huggingface-hub==2.6.0
+numpy==2.5.5
+pandas==3.1.2
+plotly==7.3.0
+safetensors==0.8.0
+streamlit==1.69.0
+tokenizers==0.23.3
+transformers==5.27.0
+yfinance==1.8.0

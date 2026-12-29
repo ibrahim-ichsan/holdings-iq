@@ -10,6 +10,7 @@ from datetime import date
 
 import streamlit as st
 
+from config.demo_mode import is_public_demo
 from src.analysis.event_calcs import confirmation_tag, days_until, today_utc, upcoming_events
 from src.ui import events_panel
 from src.ui.calendar_links import google_link, ics_calendar, outlook_link
@@ -89,7 +90,11 @@ def _calendar_menu(cal):
         st.download_button(".ics file (Apple, Outlook app)", ics_calendar([cal]),
                            file_name=f"{cal['uid'].split('@')[0]}.ics", mime="text/calendar",
                            on_click="ignore", width="stretch", key=f"ics_{cal['uid']}")
-        st.caption("The .ics file adds a reminder one day before.")
+        if is_public_demo():
+            st.caption("Google Calendar and Outlook open in a new tab with only the ticker "
+                       "and event date. The .ics file adds a reminder one day before.")
+        else:
+            st.caption("The .ics file adds a reminder one day before.")
 
 
 def _render_coming_up(ticker, actions, label, today):
@@ -179,15 +184,26 @@ def _render_recent(actions, filings, today):
 
 
 def _filing_lines(rows):
-    return "\n".join(f"- {_full_date(f['date'])} · {_md('; '.join(f['labels']))} "
-                     f"· [{_md(f['form'])}]({f['url']})" for f in rows)
+    lines = []
+    for f in rows:
+        form_part = (f"[{_md(f['form'])}]({f['url']})" if f.get("url") else f"{_md(f['form'])}")
+        lines.append(f"- {_full_date(f['date'])} · {_md('; '.join(f['labels']))} · {form_part}")
+    return "\n".join(lines)
 
 
 def _render_filings(ticker, filings):
     _heading("SEC filings, last 12 months", "&#128196;")
     if filings is None:
-        st.caption("SEC filings could not be loaded. They need EDGAR_IDENTITY in the .env file; "
-                   "if it is set, SEC EDGAR did not answer. Try 'Refresh now' later.")
+        if is_public_demo():
+            from src.demo.consent import live_edgar_active
+            if live_edgar_active():
+                st.caption(f"SEC filings for {ticker} are currently unavailable. "
+                           "Use 'Refresh data' below to try again.")
+            else:
+                st.caption("SEC filings are unavailable while offline mode is active.")
+        else:
+            st.caption("SEC filings could not be loaded. They need EDGAR_IDENTITY in the .env "
+                       "file; if it is set, SEC EDGAR did not answer. Try 'Refresh now' later.")
         return
     rows = filings["filings"]
     if not rows:
@@ -200,19 +216,28 @@ def _render_filings(ticker, filings):
 
 
 def render_events_tab(record, label=None):
-    ticker, today = record["ticker"], today_utc()
+    ticker = record["ticker"]
+    demo = is_public_demo()
+    today = today_utc()
     if events_panel.needs_fetch("actions", ticker) or events_panel.needs_fetch("filings", ticker):
-        with st.spinner(f"Loading events and SEC filings for {ticker}. Companies that file "
-                        "thousands of documents a year (large banks) can take up to 30 seconds "
-                        "the first time; after that they are kept for 6 hours."):
+        with st.spinner(f"Loading events and SEC filings for {ticker}..."):
             actions = events_panel.events_for("actions", ticker)
-            filings = events_panel.events_for("filings", ticker)
+            filings = events_panel.events_for("filings", ticker, include_buyback=True)
     else:
         actions = events_panel.events_for("actions", ticker)
-        filings = events_panel.events_for("filings", ticker)
+        filings = events_panel.events_for("filings", ticker, include_buyback=True)
     if actions is None:
-        st.warning(f"Could not get earnings and dividend dates for {ticker}. "
-                   "Try 'Refresh now' at the bottom of the page.")
+        if demo:
+            from src.demo.consent import live_yahoo_active
+            if live_yahoo_active():
+                st.caption(f"Earnings and dividend dates are currently unavailable for {ticker}. "
+                           "Use 'Refresh data' below to try again.")
+            else:
+                st.caption(f"Earnings and dividend dates are unavailable for {ticker} while "
+                           "offline mode is active.")
+        else:
+            st.warning(f"Could not get earnings and dividend dates for {ticker}. "
+                       "Try 'Refresh now' at the bottom of the page.")
     else:
         _render_coming_up(ticker, actions, label, today)
     _render_recent(actions, filings, today)
@@ -223,9 +248,9 @@ def render_events_tab(record, label=None):
                      "earnings dates are estimates until the company confirms them.")
     if filings is not None:
         notes.append(f"Filings from SEC EDGAR (retrieved {filings['as_of'][11:16]} UTC): 8-K "
-                     "company events, proxy statements, buyback tender offers and late-filing "
-                     "notices, labelled from the item codes the company filed. A buyback is "
-                     "found by searching the press release for words such as \"repurchased\" "
-                     "and an amount, so open the filing to confirm it.")
+                     "company events, proxy statements, buyback tender offers, IPO disclosures "
+                     "and late-filing notices, labelled from the filed form and item codes. "
+                     "A buyback is found by searching the press release for words such as "
+                     "\"repurchased\" and an amount, so open the filing to confirm it.")
     if notes:
         st.caption(" ".join(notes))

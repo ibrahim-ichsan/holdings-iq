@@ -10,9 +10,15 @@ import time
 from pathlib import Path
 
 import pandas as pd
-from dotenv import load_dotenv
 
+from config.demo_mode import is_public_demo
 from src.analysis.metric_calcs import ANNUAL_DAYS, number, pick_eps_pair
+
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    def load_dotenv(*_args, **_kwargs):
+        return False
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +85,10 @@ def _fetch_latest_10k_facts(ticker):
 def get_annual_eps(ticker):
     """{"kind", "eps", "eps_previous", "fiscal_year_end": date} from the latest 10-K, or None.
     A found result is reused for 24 hours (EPS_CACHE_SECONDS)."""
+    if is_public_demo():
+        from src.data_sources.edgar_public import get_edgar_annual_eps
+        from src.demo.consent import live_edgar_active
+        return get_edgar_annual_eps(ticker) if live_edgar_active() else None
     cached = _eps_cache.get(ticker)
     if cached and time.monotonic() - cached[0] < EPS_CACHE_SECONDS:
         return dict(cached[1])

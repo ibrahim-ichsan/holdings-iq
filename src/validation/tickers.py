@@ -14,10 +14,24 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-import requests
-import yfinance as yf
-from curl_cffi.requests import exceptions as curl_exceptions
-from yfinance.exceptions import YFException, YFRateLimitError, YFTickerMissingError
+from config.demo_mode import is_public_demo
+
+try:
+    import requests
+except ImportError:
+    requests = None
+
+try:
+    import yfinance as yf
+    from yfinance.exceptions import YFException, YFRateLimitError, YFTickerMissingError
+except ImportError:
+    yf = None
+    YFException = YFRateLimitError = YFTickerMissingError = ()
+
+try:
+    from curl_cffi.requests import exceptions as curl_exceptions
+except ImportError:
+    curl_exceptions = None
 
 logger = logging.getLogger(__name__)
 
@@ -98,25 +112,45 @@ def _fetch_market_metadata(symbol):
 
 def _http_status(exc):
     """HTTP status code carried by a curl_cffi or requests HTTPError, else None."""
-    if isinstance(exc, (curl_exceptions.HTTPError, requests.exceptions.HTTPError)):
+    types = tuple(
+        t for t in (
+            getattr(curl_exceptions, "HTTPError", None),
+            getattr(getattr(requests, "exceptions", None), "HTTPError", None),
+        ) if t is not None
+    )
+    if types and isinstance(exc, types):
         return getattr(getattr(exc, "response", None), "status_code", None)
     return None
 
 
 def _classify_exception(exc):
-    if isinstance(exc, YFRateLimitError):
+    if YFRateLimitError and isinstance(exc, YFRateLimitError):
         return PROVIDER_RATE_LIMITED
-    if isinstance(exc, YFTickerMissingError):
+    if YFTickerMissingError and isinstance(exc, YFTickerMissingError):
         return NOT_FOUND
     status_code = _http_status(exc)
     if status_code == 404:   # Yahoo answered: no such symbol (seen live for ZZZZZ)
         return NOT_FOUND
     if status_code == 429:
         return PROVIDER_RATE_LIMITED
-    if isinstance(exc, (curl_exceptions.Timeout, requests.exceptions.Timeout, TimeoutError)):
+    timeout_types = tuple(
+        t for t in (
+            getattr(curl_exceptions, "Timeout", None),
+            getattr(getattr(requests, "exceptions", None), "Timeout", None),
+            TimeoutError,
+        ) if t is not None
+    )
+    if isinstance(exc, timeout_types):
         return PROVIDER_TIMEOUT
-    if isinstance(exc, (YFException, curl_exceptions.RequestException,
-                        requests.exceptions.RequestException, OSError)):
+    error_types = tuple(
+        t for t in (
+            YFException if isinstance(YFException, type) else None,
+            getattr(curl_exceptions, "RequestException", None),
+            getattr(getattr(requests, "exceptions", None), "RequestException", None),
+            OSError,
+        ) if t is not None
+    )
+    if isinstance(exc, error_types):
         return PROVIDER_ERROR
     return PROVIDER_ERROR  # anything unexpected is treated as "could not verify"
 
@@ -150,6 +184,14 @@ def check_ticker(ticker):
     symbol = normalise_ticker(ticker)
     if symbol is None:
         return TickerCheck(None, MALFORMED, f"input {ticker!r}")
+    if is_public_demo():
+        from src.data_sources.edgar_public import edgar_company_name, is_edgar_ticker
+        from src.demo.consent import live_yahoo_active
+        if not live_yahoo_active() or yf is None:
+            if is_edgar_ticker(symbol):
+                return TickerCheck(symbol, VALID, "SEC US company directory",
+                                   edgar_company_name(symbol))
+            return TickerCheck(symbol, NOT_FOUND, "not in supported US company directory")
     if symbol in _confirmed:
         return _confirmed[symbol]
     name = None
@@ -189,6 +231,12 @@ def company_name(ticker, fetch=True):
     symbol = normalise_ticker(ticker)
     if symbol is None:
         return None
+    if is_public_demo():
+        from src.data_sources.edgar_public import edgar_company_name
+        from src.demo.consent import live_yahoo_active
+        known = edgar_company_name(symbol)
+        if known or not live_yahoo_active() or yf is None:
+            return known
     result = _confirmed.get(symbol)
     if result is None:
         if not fetch or time.time() - _name_failed_at.get(symbol, 0) < NAME_RETRY_SECONDS:

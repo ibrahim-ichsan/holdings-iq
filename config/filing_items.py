@@ -11,12 +11,17 @@ Item codes: SEC Form 8-K instructions. Item 9.01 only lists the attached exhibit
 # company it is about and under the investor that filed it (e.g. Berkshire Hathaway), and
 # telling the two apart needs another download per filing.
 FILING_FORMS = ["8-K", "DEF 14A", "SC TO-I", "NT 10-K", "NT 10-Q"]
+IPO_REGISTRATION_FORMS = ("S-1", "F-1")
+IPO_PROSPECTUS_FORMS = ("424B4",)
 
 FORM_LABELS = {
     "DEF 14A": "Proxy filed: annual meeting coming",
     "SC TO-I": "Tender offer to buy back shares",
     "NT 10-K": "Late annual report notice",
     "NT 10-Q": "Late quarterly report notice",
+    "S-1": "IPO registration statement",
+    "F-1": "Foreign IPO registration statement",
+    "424B4": "Final IPO prospectus",
 }
 
 ITEM_LABELS = {

@@ -12,6 +12,8 @@ import re
 import tempfile
 from pathlib import Path
 
+from config.demo_mode import is_public_demo
+
 logger = logging.getLogger(__name__)
 
 FALLBACK_DIR = Path(__file__).resolve().parents[2] / "data" / "cache"
@@ -24,6 +26,8 @@ def _path(data_type, key):
 
 def save_fallback(data_type, key, result):
     """Save a successful result, replacing the previous one. True if it was written."""
+    if is_public_demo():
+        return False
     temp = None
     try:
         FALLBACK_DIR.mkdir(parents=True, exist_ok=True)
@@ -43,6 +47,8 @@ def save_fallback(data_type, key, result):
 def load_fallback(data_type, key):
     """The last saved result with data_mode "fallback", or None when there is none (or the
     file cannot be read)."""
+    if is_public_demo():
+        return None
     path = _path(data_type, key)
     if not path.exists():
         return None

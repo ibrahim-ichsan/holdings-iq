@@ -13,21 +13,22 @@ from datetime import datetime, timezone
 import pandas as pd
 import streamlit as st
 
+from config.demo_mode import is_public_demo
 from config.metrics import METRIC_NAMES, METRICS
 from src.analysis.alerts import earnings_soon, earnings_text, filing_text, important_filings
 from src.analysis.event_calcs import today_utc
-from src.analysis.rule_checker import overall_result
+from src.analysis.rule_checker import RESULT_NOT_MONITORED, overall_result
 from src.data_sources.company_list import display_name, option_label
 from src.storage.portfolio_store import load_portfolio
 from src.storage.thesis_store import latest_by_ticker, load_theses
 from src.ui import events_panel
 from src.ui.events_tab import render_events_tab
 from src.ui.news_tab import render_news_tab
-from src.ui.results_pages import COLOURS, checked, figures_for, refresh
+from src.ui.results_pages import COLOURS, checked, figures_for, refresh, render_refresh_row
 from src.ui.stock_chart import price_for, render_stock_chart, sector_for
 from src.ui.thesis_help import render_status_mismatch
 from src.ui.thesis_history import render_history
-from src.ui.navigation import SELECTED_TICKER_KEY, STOCK_TAB_KEY, STOCK_TABS, write_thesis
+from src.ui.navigation import PAGE_KEY, SELECTED_TICKER_KEY, STOCK_PAGE, STOCK_TAB_KEY, STOCK_TABS, write_thesis
 from src.ui.thesis_pages import render_editor, render_lazy, render_rule_check_tab, show_flash
 from src.validation.thesis_rules import is_percent, to_display
 from src.validation.tickers import company_name
@@ -49,7 +50,7 @@ def _select_ticker(tickers):
 def _price_text(price):
     """"Price $214.12 (16 Dec 2026, 21:03 UTC)", with ", saved copy" when it is not live."""
     if price is None:
-        return "Price not available"
+        return "Price unavailable" if is_public_demo() else "Price not available"
     try:
         moment = datetime.fromisoformat(price["as_of"]).astimezone(timezone.utc)
         when = f"{moment.day} {moment:%b} {moment.year}, {moment:%H:%M} UTC"
@@ -86,11 +87,14 @@ def _render_header(ticker, current, label):
     line = f"**{ticker}**" + (f" · {name}" if name else "")
     line += f" · {sector['sector']}" if sector else ""
     line += f" · {_price_text(price_for(ticker))}"
-    badge = f":{COLOURS[label]}-badge[{label}]" if current else ":gray-badge[No thesis yet]"
+    shown_label = ("Thesis saved · No rules yet"
+                   if (is_public_demo() and label == RESULT_NOT_MONITORED) else label)
+    badge = f":{COLOURS[label]}-badge[{shown_label}]" if current else ":gray-badge[No thesis yet]"
     actions = _actions(ticker)
     line += (f"  \nRule check {badge} · Next event: "
              f"{events_panel.next_event_text(actions)}")
-    badges = alert_badges(ticker, actions, today_utc())
+    today = today_utc()
+    badges = alert_badges(ticker, actions, today)
     if badges:
         line += "  \n" + " ".join(badges)
     st.markdown(line)
@@ -106,7 +110,29 @@ def _render_figures(ticker):
     st.markdown("**Current figures**")
     data = figures_for(ticker)
     if data is None:
-        st.caption(f"Could not get the latest figures for {ticker}. Try 'Refresh now' below.")
+        if is_public_demo():
+            from src.demo.consent import live_edgar_active, live_yahoo_active
+            if live_yahoo_active() or live_edgar_active():
+                st.caption(f"Annual financial figures are not yet available for {ticker}. "
+                           "Recent IPOs may not have full annual statements reported yet; "
+                           "use 'Refresh data' below to check again.")
+            else:
+                st.caption(f"Financial figures for {ticker} are unavailable while offline "
+                           "mode is active.")
+        else:
+            st.caption(f"Could not get the latest figures for {ticker}. Try 'Refresh now' below.")
+        return
+    if is_public_demo():
+        from src.demo.demo_ui import friendly_metric_note
+        rows = [{"Metric": METRICS[m]["label"], "Latest": _value_text(m, data["metrics"][m]),
+                 "Note": (friendly_metric_note(data["notes"].get(m)) or "")
+                         if data["metrics"][m] is not None else (data["notes"].get(m) or "Unavailable")}
+                for m in METRIC_NAMES]
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        st.caption(
+            f"FY ending {data['fiscal_year_end']} (P/E uses trailing 4 quarters) · "
+            f"{data['source']} · updated {data['as_of'][:16].replace('T', ' ')} UTC"
+        )
         return
     rows = [{"Metric": METRICS[m]["label"], "Latest": _value_text(m, data["metrics"][m]),
              "Note": data["notes"].get(m, "")} for m in METRIC_NAMES]
@@ -130,7 +156,10 @@ def _render_thesis_tab(ticker, current, latest, held):
     render_editor(current, latest)
 
 
-def _render_refresh_row():
+def _render_refresh_row(ticker):
+    if is_public_demo():
+        render_refresh_row(key=f"stock_refresh_data_{ticker}", tickers=[ticker])
+        return
     st.caption("Figures, event dates, price histories and company news are kept for 1 hour, "
                "SEC filings for 6 hours. The sector (7 days) and industry news (6 hours) are "
                "not cleared by Refresh now.")
@@ -141,22 +170,9 @@ def _render_refresh_row():
         st.rerun()
 
 
-def render_stock_page():
-    st.subheader("Stock")
-    with st.empty().container():   # messages after saving a thesis
-        show_flash()
-    records = load_theses()
-    if records is None:
-        st.error("Your saved theses could not be read. Open the Thesis page and use 'Replace "
-                 "all theses with demo theses' to restore them.")
-        return
-    latest = latest_by_ticker(records)
-    holdings = load_portfolio()
-    held = {h["ticker"] for h in holdings} if holdings is not None else None
-    tickers = list(dict.fromkeys([h["ticker"] for h in holdings or []] + list(latest)))
-    if not tickers:
-        st.info("Add a holding on the Portfolio page or write a thesis first, then open it here.")
-        return
+def _render_stock_body(records, latest, holdings, held, tickers):
+    if is_public_demo() and st.session_state.get(PAGE_KEY) != STOCK_PAGE:
+        st.rerun(scope="app")
     ticker = _select_ticker(tickers)
     current = latest.get(ticker)
     result = checked(current) if current else None
@@ -184,4 +200,32 @@ def render_stock_page():
             render_history(records, ticker)
         else:
             _render_no_thesis(ticker, "is no thesis history")
-    _render_refresh_row()
+    _render_refresh_row(ticker)
+
+
+@st.fragment
+def _stock_body_fragment(records, latest, holdings, held, tickers):
+    """Isolated fragment so switching Stock tabs or stocks never flickers the sidebar."""
+    _render_stock_body(records, latest, holdings, held, tickers)
+
+
+def render_stock_page():
+    st.subheader("Stock")
+    with st.empty().container():   # messages after saving a thesis
+        show_flash()
+    records = load_theses()
+    if records is None:
+        st.error("Your saved theses could not be read. Open the Thesis page and use 'Replace "
+                 "all theses with demo theses' to restore them.")
+        return
+    latest = latest_by_ticker(records)
+    holdings = load_portfolio()
+    held = {h["ticker"] for h in holdings} if holdings is not None else None
+    tickers = list(dict.fromkeys([h["ticker"] for h in holdings or []] + list(latest)))
+    if not tickers:
+        st.info("Add a holding on the Portfolio page or write a thesis first, then open it here.")
+        return
+    if is_public_demo():
+        _stock_body_fragment(records, latest, holdings, held, tickers)
+    else:
+        _render_stock_body(records, latest, holdings, held, tickers)

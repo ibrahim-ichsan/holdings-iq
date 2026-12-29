@@ -7,10 +7,14 @@ uses the saved copy. Failures return None and are logged. Nothing raises.
 import logging
 from datetime import datetime, timezone
 
-import yfinance as yf
-
+from config.demo_mode import is_public_demo
 from src.storage.fallback_cache import load_fallback, save_fallback
 from src.validation.tickers import normalise_ticker
+
+try:
+    import yfinance as yf
+except ImportError:
+    yf = None
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +38,24 @@ def get_sector(ticker):
     symbol = normalise_ticker(ticker)
     if symbol is None:
         logger.warning("get_sector: %r is not a valid ticker format.", ticker)
+        return None
+    if is_public_demo():
+        from src.data_sources.edgar_public import edgar_sector
+        from src.demo.consent import live_yahoo_active
+        if not live_yahoo_active():
+            return edgar_sector(symbol)
+        if yf is not None:
+            try:
+                sector = _fetch_sector(symbol)
+                if sector is not None:
+                    return {"ticker": symbol, "sector": sector, "source": "yfinance",
+                            "data_mode": "live",
+                            "as_of": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            except Exception as exc:
+                logger.warning("get_sector for %s failed: %s: %s",
+                               symbol, type(exc).__name__, exc)
+        return edgar_sector(symbol)
+    if yf is None:
         return None
     try:
         sector = _fetch_sector(symbol)

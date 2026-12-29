@@ -9,10 +9,14 @@ import logging
 import math
 from datetime import datetime, timezone
 
-import yfinance as yf
-
+from config.demo_mode import is_public_demo
 from src.storage.fallback_cache import load_fallback, save_fallback
 from src.validation.tickers import normalise_ticker
+
+try:
+    import yfinance as yf
+except ImportError:
+    yf = None
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +36,12 @@ def get_price(ticker):
     symbol = normalise_ticker(ticker)
     if symbol is None:
         logger.warning("get_price: %r is not a valid ticker format.", ticker)
+        return None
+    if is_public_demo():
+        from src.demo.consent import live_yahoo_active
+        if not live_yahoo_active():
+            return None
+    if yf is None:
         return None
     try:
         price = _fetch_price(symbol)

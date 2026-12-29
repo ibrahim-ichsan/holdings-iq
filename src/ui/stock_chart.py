@@ -11,8 +11,10 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from config.demo_mode import is_public_demo
 from config.sector_etfs import MARKET_BENCHMARK, sector_etf
 from src.analysis.comparison import PERIODS, build_comparison, period_start
+from src.data_sources import market_cache
 from src.data_sources.price import get_price
 from src.data_sources.price_history import get_price_history
 from src.data_sources.sector import get_sector
@@ -40,24 +42,51 @@ def _cached_sector(ticker):
     return live_cache.require_live(get_sector(ticker))
 
 
+def _demo_market_tag():
+    from src.demo.consent import live_yahoo_active
+    return "live" if live_yahoo_active() else "offline"
+
+
 def history_for(symbol):
-    """Price history result of a stock or ETF, or None. A saved copy is used for 5 minutes."""
+    """Price history result of a stock or ETF, or None. Cached in global market_cache in demo."""
+    if is_public_demo():
+        tag = _demo_market_tag()
+        if tag == "offline":
+            return None
+        return market_cache.get_or_fetch(
+            "history", f"{tag}:{symbol}", lambda _k, sym=symbol: get_price_history(sym)
+        )
     return live_cache.live_or_kept(f"history:{symbol}", _cached_history, symbol)
 
 def price_for(ticker):
-    """Price result (the latest price), or None. A saved copy is used for 5 minutes."""
+    """Price result (the latest price), or None. Cached in global market_cache in demo."""
+    if is_public_demo():
+        tag = _demo_market_tag()
+        if tag == "offline":
+            return None
+        return market_cache.get_or_fetch(
+            "price", f"{tag}:{ticker}", lambda _k, sym=ticker: get_price(sym)
+        )
     return live_cache.live_or_kept(f"price:{ticker}", _cached_price, ticker)
 
 def sector_for(ticker):
     """Sector result, or None. Used by the Stock page header and the News tab."""
+    if is_public_demo():
+        tag = _demo_market_tag()
+        if tag == "offline":
+            return get_sector(ticker)
+        return market_cache.get_or_fetch(
+            "sector", f"{tag}:{ticker}", lambda _k, sym=ticker: get_sector(sym)
+        )
     return live_cache.live_or_kept(f"sector:{ticker}", _cached_sector, ticker)
 
 
 def refresh():
     """Forget cached prices, price histories and failed fetches (Refresh now). The sector is
     kept."""
-    _cached_history.clear()
-    _cached_price.clear()
+    if not is_public_demo():
+        _cached_history.clear()
+        _cached_price.clear()
     live_cache.forget()
 
 
@@ -143,13 +172,26 @@ def relative_figure(comparison):
 
 def render_stock_chart(ticker):
     """The Overview chart for one ticker. Nothing raises; a missing price history is a message."""
-    period = st.segmented_control("Period", PERIODS, default=DEFAULT_PERIOD, key=PERIOD_KEY,
-                                  label_visibility="collapsed") or DEFAULT_PERIOD
-    stock = history_for(ticker)
-    if stock is None:
-        st.warning(f"Could not get the price history of {ticker} right now. "
-                   "Try 'Refresh now' in a few minutes.")
-        return
+    if is_public_demo():
+        stock = history_for(ticker)
+        if stock is None:
+            from src.demo.consent import live_yahoo_active
+            if live_yahoo_active():
+                st.info(f"Price history is currently unavailable for {ticker}. "
+                        "Use 'Refresh data' below to try again.")
+            else:
+                st.info(f"Price history is unavailable for {ticker} while offline mode is active.")
+            return
+        period = st.segmented_control("Period", PERIODS, default=DEFAULT_PERIOD, key=PERIOD_KEY,
+                                      label_visibility="collapsed") or DEFAULT_PERIOD
+    else:
+        period = st.segmented_control("Period", PERIODS, default=DEFAULT_PERIOD, key=PERIOD_KEY,
+                                      label_visibility="collapsed") or DEFAULT_PERIOD
+        stock = history_for(ticker)
+        if stock is None:
+            st.warning(f"Could not get the price history of {ticker} right now. "
+                       "Try 'Refresh now' in a few minutes.")
+            return
     sector_result = sector_for(ticker)
     sector_name = sector_result["sector"] if sector_result else None
     symbol = sector_etf(sector_name) if sector_name else None
@@ -159,7 +201,7 @@ def render_stock_chart(ticker):
     if comparison is None:
         st.warning(f"Not enough price history for {ticker} to draw the {period} comparison.")
         return
-    if comparison["data_mode"] == "fallback":
+    if comparison["data_mode"] == "fallback" and not is_public_demo():
         st.warning("Yahoo Finance could not be reached, so this chart uses saved prices up to "
                    f"{comparison['as_of'][:10]}.")
     st.plotly_chart(rebased_figure(comparison), width="stretch", config=CHART_CONFIG)

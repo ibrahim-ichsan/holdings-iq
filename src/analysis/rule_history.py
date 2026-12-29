@@ -139,8 +139,16 @@ def history_summary(row, years):
             text += f" (passed in {years[before]})"
     else:
         breached = [year for year, status in known if status == BREACH]
-        text = (f"passes now; last breached in {breached[-1]}" if breached
-                else "passed in every year shown" if len(known) > 1 else "passes now")
+        missing_count = len(years) - len(known)
+        if breached:
+            text = f"passes now; last breached in {breached[-1]}"
+        elif len(known) == len(years) and len(known) > 1:
+            text = "passed in every year shown"
+        elif len(known) > 1 and missing_count > 0:
+            yr_word = "year" if missing_count == 1 else "years"
+            text = f"passed in all {len(known)} years with data ({missing_count} {yr_word} unavailable)"
+        else:
+            text = "passes now"
     trend = _trend(row)
     return f"{text}, {trend}" if trend else text
 

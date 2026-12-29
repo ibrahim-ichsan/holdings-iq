@@ -1,0 +1,41 @@
+# Allowlist-style .gcloudignore for HoldingsIQ Cloud Run builds.
+# Prevents uploading local virtual environments, credentials, private data, caches,
+# git history, or untracked artifacts if Cloud Build is ever invoked.
+
+.git
+.gitignore
+.venv/
+.venv-demo/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Never upload local secrets or personal env files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*.json
+
+# Never upload local user state, caches, or SQLite databases
+data/user/
+data/cache/
+data/demo_state/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+
+# Never upload local logs, archives, or locally downloaded model weights
+ai-log.txt
+*.log
+*.zip
+models/
+tests/
+docs/
+deploy/

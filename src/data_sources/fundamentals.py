@@ -10,9 +10,14 @@ import logging
 from datetime import datetime, timezone
 
 import pandas as pd
-import yfinance as yf
 
+from config.demo_mode import is_public_demo
 from config.metrics import METRIC_NAMES
+
+try:
+    import yfinance as yf
+except ImportError:
+    yf = None
 from src.analysis.metric_calcs import (
     growth, is_one_year_apart, is_same_period, iso_date, negative_equity_notes, number, ratio,
     total_debt, ttm_sum)
@@ -234,11 +239,46 @@ def _history(income, balance):
     return history
 
 
-def get_fundamentals(ticker):
+def get_fundamentals(ticker, period=None):
     """Fundamentals result (CONTRACT section 8) or None. Never raises."""
     symbol = normalise_ticker(ticker)
     if symbol is None:
         logger.warning("get_fundamentals: %r is not a valid ticker format.", ticker)
+        return None
+    if is_public_demo():
+        from src.data_sources.edgar_public import get_edgar_public_fundamentals
+        from src.demo.consent import live_edgar_active, live_yahoo_active
+        if not live_yahoo_active():
+            return get_edgar_public_fundamentals(symbol) if live_edgar_active() else None
+        if yf is None:
+            return get_edgar_public_fundamentals(symbol) if live_edgar_active() else None
+        try:
+            statements = _fetch_yfinance(symbol)
+            calculated = _calculate(symbol, *statements)
+        except Exception as exc:
+            logger.warning("get_fundamentals for %s failed: %s: %s",
+                           symbol, type(exc).__name__, exc)
+            calculated = None
+        if calculated is None:
+            return get_edgar_public_fundamentals(symbol) if live_edgar_active() else None
+        try:
+            history = _history(statements[0], statements[1])
+        except Exception as exc:
+            logger.info("History for %s failed: %s: %s", symbol, type(exc).__name__, exc)
+            history = []
+        metrics, notes, fiscal_year_end, used_edgar = calculated
+        return {
+            "ticker": symbol,
+            "metrics": {name: metrics.get(name) for name in METRIC_NAMES},
+            "notes": {name: notes[name] for name in METRIC_NAMES if name in notes},
+            "fiscal_year_end": iso_date(fiscal_year_end) if fiscal_year_end else None,
+            "history": history,
+            "source": "yfinance + SEC EDGAR" if used_edgar else "yfinance",
+            "data_mode": "live",
+            "as_of": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+    if yf is None:
+        logger.warning("get_fundamentals for %s skipped: yfinance is not installed.", symbol)
         return None
     try:
         statements = _fetch_yfinance(symbol)

@@ -13,7 +13,7 @@ import logging
 import re
 
 from config.metrics import ALLOWED_OPERATORS, METRICS
-from src.llm.client import call_gemini
+from src.llm.client import call_gemini, mark_validation_rejected
 from src.validation.thesis_rules import (
     clean_rule, format_rule, format_value, is_percent, to_display)
 
@@ -32,6 +32,145 @@ NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, 
 WORD = re.compile(r"\b(" + "|".join(NUMBER_WORDS) + r")\b", re.I)
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 MAX_QUOTE = 200     # characters of an ignored sentence shown to the user
+_BARE_GROWTH = re.compile(r"\bgrowth\b", re.I)
+_CLAUSE_SPLIT = re.compile(r"[,;\n]+|\b(?:while|whereas|with|but)\b", re.I)
+# Metric/domain qualifiers that unambiguously modify a nearby "growth" token.
+# Checked locally around each "growth" occurrence so an unrelated condition in the same
+# sentence (e.g. "Annual growth above 10%, net profit margin above 15%") cannot mask it.
+_QUALIFIER_WORDS = (
+    r"(?:revenue|revenues|sales|top[\s-]?line|topline|eps|earnings(?:\s+per\s+share)?|"
+    r"net\s+income|operating\s+income|profit|dividend|user|users|customer|customers|"
+    r"subscriber|subscribers|cash\s+flow|fcf|margin|margins|volume|unit|units|bookings|"
+    r"arr|mrr|gdp|market|cloud|advertising|ad)"
+)
+_PRE_GROWTH_QUALIFIER = re.compile(
+    rf"\b{_QUALIFIER_WORDS}\b"
+    r"(?:\s+(?:and|or|/)\s+[a-z0-9\-]+){0,2}"
+    r"(?:\s+(?:annual|yearly|yoy|year[\s-]?over[\s-]?year|compound(?:ed)?|cagr|"
+    r"long[\s-]?term|organic|total|core|underlying|average|avg|expected|projected|"
+    r"fast|strong|steady|solid|high|minimum|min|real|nominal)){0,3}"
+    r"\s+$",
+    re.I,
+)
+_POST_GROWTH_QUALIFIER = re.compile(
+    rf"^\s+(?:in|of|for)\s+(?:the\s+)?(?:company'?s\s+)?{_QUALIFIER_WORDS}\b",
+    re.I,
+)
+
+
+def _is_qualified_growth(clause, match):
+    """True if this specific 'growth' match inside `clause` has a local metric qualifier."""
+    before = clause[:match.start()]
+    after = clause[match.end():]
+    if _PRE_GROWTH_QUALIFIER.search(before):
+        return True
+    if _POST_GROWTH_QUALIFIER.search(after):
+        return True
+    return False
+
+
+def _ambiguous_growth_clauses(text):
+    """Return list of (clause_text, [ambiguous Match, ...]) for clauses with an unresolved
+    numeric 'growth' condition."""
+    found = []
+    for sentence in sentences(text):
+        for raw_clause in _CLAUSE_SPLIT.split(sentence):
+            clause = raw_clause.strip()
+            if not clause or not written_numbers(clause):
+                continue
+            matches = [m for m in _BARE_GROWTH.finditer(clause)
+                       if not _is_qualified_growth(clause, m)]
+            if matches:
+                found.append((clause, matches))
+    return found
+
+
+def ambiguous_growth_sentences(text):
+    """Clauses with a numeric 'growth' condition that do not specify revenue or EPS.
+
+    Evaluated per clause and per 'growth' occurrence so valid neighboring conditions
+    (e.g. 'net profit margin above 15%') never suppress detection of bare 'annual growth'.
+    """
+    found = []
+    for clause, _ in _ambiguous_growth_clauses(text):
+        found.append(clause if len(clause) <= MAX_QUOTE
+                     else clause[:MAX_QUOTE].rstrip() + "...")
+    return found
+
+
+def clarify_ambiguous_growth(text, choice):
+    """Rewrite ONLY unresolved bare 'growth' occurrences in ambiguous numeric clauses to the
+    user's chosen metric, preserving all other text, formatting, and valid conditions verbatim.
+
+    choice: 'revenue' | 'eps' | 'both'.
+    """
+    replacements = {
+        "revenue": "revenue growth",
+        "eps": "EPS growth",
+        "both": "revenue growth and EPS growth",
+    }
+    target = replacements.get(str(choice or "").lower())
+    if not target or not isinstance(text, str):
+        return text or ""
+
+    def _replace_word(word):
+        if word[0].isupper() and not target.startswith("EPS"):
+            return target[0].upper() + target[1:]
+        return target
+
+    # Walk the original string clause-by-clause keeping exact original delimiters & whitespace.
+    parts = re.split(r"([.!?]+\s+|[,;\n]+|\b(?:while|whereas|with|but)\b)", text, flags=re.I)
+    rebuilt = []
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:  # delimiter
+            rebuilt.append(part)
+            continue
+        if not part.strip() or not written_numbers(part):
+            rebuilt.append(part)
+            continue
+        matches = [m for m in _BARE_GROWTH.finditer(part)
+                   if not _is_qualified_growth(part, m)]
+        if not matches:
+            rebuilt.append(part)
+            continue
+        pieces = []
+        cursor = 0
+        for m in matches:
+            pieces.append(part[cursor:m.start()])
+            pieces.append(_replace_word(m.group(0)))
+            cursor = m.end()
+        pieces.append(part[cursor:])
+        rebuilt.append("".join(pieces))
+    return "".join(rebuilt)
+
+
+def _ambiguous_growth_match(metric, value, text):
+    """If metric is revenue_growth/eps_growth and its number only appears in an ambiguous
+    bare-growth clause (never in a qualified clause), return that clause; else None."""
+    if metric not in ("revenue_growth", "eps_growth"):
+        return None
+    ambiguous = ambiguous_growth_sentences(text)
+    if not ambiguous:
+        return None
+    targets = (value, to_display(metric, value))
+    ambiguous_set = set(ambiguous)
+    # If any non-ambiguous clause contains this number with a growth qualifier, do not drop
+    for sentence in sentences(text):
+        for raw_clause in _CLAUSE_SPLIT.split(sentence):
+            clause = raw_clause.strip()
+            if not clause or clause in ambiguous_set:
+                continue
+            clipped = clause if len(clause) <= MAX_QUOTE else clause[:MAX_QUOTE].rstrip() + "..."
+            if clipped in ambiguous_set:
+                continue
+            if _BARE_GROWTH.search(clause) and any(
+                _same(n, t) for n, _, _ in written_numbers(clause) for t in targets
+            ):
+                return None
+    for clause in ambiguous:
+        if any(_same(n, t) for n, _, _ in written_numbers(clause) for t in targets):
+            return clause
+    return None
 
 
 def _metric_lines():
@@ -68,7 +207,9 @@ Rules:
    "keep debt under 20% of equity" -> debt_to_equity < 0.2.
 4. A statement without a number, or about something that is not one of the metrics above,
    is not a rule. Leave it out.
-5. Do not give advice or opinions.
+5. If a condition is ambiguous (for example "growth above 5%" without stating revenue
+   growth or EPS growth), do not guess a metric—leave it out of rules.
+6. Do not give advice or opinions.
 
 Reply with JSON only, in this shape:
 {{"rules": [{{"metric": "...", "operator": "...", "value": 0.0}}]}}"""
@@ -203,6 +344,13 @@ def check_proposals(data, text):
                                        else "this number isn't in your text"),
                             "detail": word})
             continue
+        ambiguous_sent = _ambiguous_growth_match(rule["metric"], value, text)
+        if ambiguous_sent is not None:
+            dropped.append({"rule": format_rule({**rule, "value": value}),
+                            "kind": "ambiguous",
+                            "reason": "growth could mean revenue growth or EPS growth",
+                            "detail": ambiguous_sent})
+            continue
         rule = {**rule, "value": value}
         key = (rule["metric"], rule["operator"], rule["value"])
         if key not in seen:
@@ -212,8 +360,15 @@ def check_proposals(data, text):
                      rule["value"] * 100]
             if note:
                 notes.append(note)
-    ignored = unused_sentences(text, used, any(d["kind"] == "words" for d in dropped))
-    return {"rules": rules, "dropped": dropped, "ignored": ignored, "notes": notes}
+    clarifications = ambiguous_growth_sentences(text)
+    ignored = [
+        s for s in unused_sentences(text, used, any(d["kind"] == "words" for d in dropped))
+        if s not in clarifications
+    ]
+    out = {"rules": rules, "dropped": dropped, "ignored": ignored, "notes": notes}
+    if clarifications:
+        out["clarifications"] = clarifications
+    return out
 
 
 def thesis_to_rules(text, ticker):
@@ -228,6 +383,7 @@ def thesis_to_rules(text, ticker):
         return None
     data = _parse(reply)
     if data is None:
+        mark_validation_rejected()
         logger.error("Gemini's reply for %s was not JSON: %.200s", ticker, reply)
         return None
     result = check_proposals(data, text)

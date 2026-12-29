@@ -8,10 +8,14 @@ ticker serves every period. Failures return None and are logged. Nothing raises.
 import logging
 import math
 
-import yfinance as yf
-
+from config.demo_mode import is_public_demo
 from src.storage.fallback_cache import load_fallback, save_fallback
 from src.validation.tickers import normalise_ticker
+
+try:
+    import yfinance as yf
+except ImportError:
+    yf = None
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +40,12 @@ def get_price_history(ticker):
     symbol = normalise_ticker(ticker)
     if symbol is None:
         logger.warning("get_price_history: %r is not a valid ticker format.", ticker)
+        return None
+    if is_public_demo():
+        from src.demo.consent import live_yahoo_active
+        if not live_yahoo_active():
+            return None
+    if yf is None:
         return None
     try:
         closes = _fetch_closes(symbol)

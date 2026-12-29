@@ -1,0 +1,37 @@
+# Strict allowlist for the HoldingsIQ public demo container build (Phase 1D).
+# Allowlists ONLY the two canonical ed3dac5 demo JSON files (`data/demo/demo_portfolio.json`
+# and `data/demo/demo_theses.json`). Excludes .env files, private settings, .git, .venv,
+# data/user, data/cache, data/demo_state, logs, local model files, tests, docs, credentials.
+*
+
+!requirements-demo.txt
+!app.py
+!demo_app.py
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+
+!.streamlit/
+!.streamlit/config.toml
+
+!static/
+!static/**
+
+!config/
+!config/**
+
+!scripts/
+!scripts/download_finbert.py
+
+!data/
+!data/demo/
+!data/demo/demo_portfolio.json
+!data/demo/demo_theses.json
+
+!src/
+!src/**
+
+# Always exclude compiled Python caches inside allowed directories
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/.DS_Store

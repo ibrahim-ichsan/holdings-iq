@@ -11,13 +11,14 @@ for them. Uses the same caches as the Thesis page.
 """
 import streamlit as st
 
+from config.demo_mode import is_public_demo
 from src.analysis.alerts import review_order, ticker_alerts
 from src.analysis.event_calcs import today_utc
 from src.analysis.rule_checker import RESULT_REVIEW
 from src.storage.thesis_store import latest_by_ticker, load_theses
 from src.ui import events_panel
 from src.ui.navigation import EVENTS_TAB, RULE_TAB, open_stock
-from src.ui.results_pages import check_thesis, needs_fetch, result_label
+from src.ui.results_pages import check_thesis, needs_fetch, prefetch_fundamentals, result_label
 
 
 def _open(ticker, review):
@@ -28,9 +29,19 @@ def _open(ticker, review):
 def collect(latest):
     """{ticker: ticker_alerts} for every thesis."""
     today = today_utc()
+    if is_public_demo() and latest:
+        tickers = list(latest)
+        uncached_rules = [t for t, r in latest.items() if needs_fetch(r)]
+        if uncached_rules:
+            prefetch_fundamentals(uncached_rules)
+        if any(events_panel.needs_fetch("actions", t) for t in tickers):
+            events_panel.load_all("actions", tickers, bar_slot=None)
+        if any(events_panel.needs_fetch("filings", t) for t in tickers):
+            events_panel.load_all("filings", tickers, bar_slot=None)
     return {ticker: ticker_alerts(
         result_label(check_thesis(record)) == RESULT_REVIEW,
-        events_panel.events_for("actions", ticker), events_panel.events_for("filings", ticker),
+        events_panel.events_for("actions", ticker),
+        events_panel.events_for("filings", ticker, include_buyback=False),
         record["status"] == "purchased", today) for ticker, record in latest.items()}
 
 

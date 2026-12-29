@@ -1,18 +1,23 @@
 """Rule check results on the Thesis page (CONTRACT section 10).
 
-Each thesis's latest saved rules are checked against get_fundamentals when the page opens,
-one ticker at a time with a progress bar. Successful fetches are cached for 1 hour;
-failed ones are retried after 5 minutes or when the user presses "Refresh now".
+Each thesis's latest saved rules are checked against get_fundamentals when the page opens.
+In local mode, successful fetches are cached for 1 hour via st.cache_data; failed ones are
+retried after 5 minutes or on "Refresh now".
+In public_demo mode, reads go through the read-only global market_cache (bounded
+concurrency, single-flight, 1h positive TTL, 5m negative TTL, rate-limited Refresh data),
+keeping portfolios, theses, and consent 100% session-isolated.
 """
 import time
 from datetime import datetime, timezone
 
 import streamlit as st
 
+from config.demo_mode import is_public_demo
+from src.analysis.alerts import breached_rules
 from src.analysis.rule_checker import (
     RESULT_NOT_MONITORED, RESULT_PARTIAL, RESULT_PASS, RESULT_REVIEW, RESULT_UNAVAILABLE,
     check_rules, describe_row, overall_result)
-from src.analysis.alerts import breached_rules
+from src.data_sources import market_cache
 from src.data_sources.fundamentals import get_fundamentals
 from src.ui import events_panel, news_tab, stock_chart
 from src.validation.tickers import company_name
@@ -43,14 +48,33 @@ def _recent(store_key, ticker, seconds):
     return time.time() - st.session_state.get(store_key, {}).get(ticker, 0) < seconds
 
 
+def _demo_source_tag():
+    from src.demo.consent import live_edgar_active, live_yahoo_active
+    if live_yahoo_active():
+        return "live_edgar" if live_edgar_active() else "live"
+    return "edgar" if live_edgar_active() else "offline"
+
+
+def _demo_fundamentals_live():
+    return _demo_source_tag() != "offline"
+
+
+def _demo_cache_key(ticker):
+    return f"{_demo_source_tag()}:{ticker}"
+
+
 def ticker_needs_fetch(ticker):
-    """True if getting this ticker's figures will go to Yahoo / EDGAR."""
+    """True if getting this ticker's figures will hit a live network provider."""
+    if is_public_demo():
+        if not _demo_fundamentals_live():
+            return False
+        return not market_cache.is_cached("fundamentals", _demo_cache_key(ticker))
     return not (_recent(FETCHED_KEY, ticker, CACHE_SECONDS)
                 or _recent(FAILED_KEY, ticker, RETRY_FAILED_AFTER))
 
 
 def needs_fetch(record):
-    """True if checking this thesis will go to Yahoo / EDGAR (nothing usable kept yet).
+    """True if checking this thesis will hit a live network provider (nothing usable kept yet).
     Used so the progress bar and spinner only appear when there is something to wait for."""
     return bool(record["rules"]) and ticker_needs_fetch(record["ticker"])
 
@@ -62,8 +86,16 @@ def figures_for(ticker):
             return fundamentals_for(ticker)
     return fundamentals_for(ticker)
 
+
 def fundamentals_for(ticker):
     """Fundamentals result from the cache or a live fetch, or None. Never raises."""
+    if is_public_demo():
+        if not _demo_fundamentals_live():
+            return None
+        cache_key = _demo_cache_key(ticker)
+        return market_cache.get_or_fetch(
+            "fundamentals", cache_key, lambda _k, sym=ticker: get_fundamentals(sym)
+        )
     if _recent(FAILED_KEY, ticker, RETRY_FAILED_AFTER):
         return None
     try:
@@ -77,8 +109,38 @@ def fundamentals_for(ticker):
     return result
 
 
-def refresh():
-    """Forget cached figures and failed fetches, so the next run fetches everything again."""
+def prefetch_fundamentals(tickers):
+    """Fetch only uncached fundamentals concurrently (bounded) in public_demo mode."""
+    if not is_public_demo() or not _demo_fundamentals_live():
+        return {}
+    tag = _demo_source_tag()
+    keys = [f"{tag}:{t}" for t in dict.fromkeys(tickers)]
+    key_to_ticker = {f"{tag}:{t}": t for t in dict.fromkeys(tickers)}
+    fetched = market_cache.prefetch_batch(
+        "fundamentals",
+        keys,
+        lambda k: get_fundamentals(key_to_ticker[k]),
+        max_workers=market_cache.DEFAULT_WORKERS,
+    )
+    return {key_to_ticker[k]: v for k, v in fetched.items()}
+
+
+def refresh(tickers=None):
+    """Forget cached figures and failed fetches, selectively per ticker in public_demo."""
+    if is_public_demo():
+        from src.data_sources.edgar_public import clear_edgar_public_cache
+        from src.demo.consent import ensure_session_identity
+        _, session_id = ensure_session_identity()
+        evicted = market_cache.mark_refreshed(session_id, tickers=tickers)
+        if evicted:
+            clear_edgar_public_cache(tickers=evicted)
+        st.session_state[FAILED_KEY] = {}
+        st.session_state[FETCHED_KEY] = {}
+        st.session_state.pop(CHECKED_KEY, None)
+        events_panel.refresh()
+        stock_chart.refresh()
+        news_tab.refresh()
+        return
     _cached_fundamentals.clear()
     st.session_state[FAILED_KEY] = {}
     st.session_state[FETCHED_KEY] = {}
@@ -96,14 +158,29 @@ def check_thesis(record):
 
 
 def check_all(latest, bar_slot, on_progress=None):
-    """Check every thesis, top to bottom. {ticker: (table, data)}.
-
-    The progress bar is drawn in bar_slot only when at least one ticker has to be fetched,
-    so clicking a checkbox (which reruns the page) does not flash it. on_progress(results)
-    is called before the first check and after each one, to fill the table row by row."""
+    """Check every thesis, top to bottom. {ticker: (table, data)}."""
     results = {}
     if not latest:
         return results
+    if is_public_demo():
+        monitored = [t for t, rec in latest.items() if rec["rules"]]
+        uncached = [t for t in monitored if ticker_needs_fetch(t)]
+        if uncached:
+            if bar_slot is not None:
+                bar_slot.progress(
+                    0.15,
+                    text=f"Updating financial figures ({len(uncached)} "
+                         f"{'company' if len(uncached) == 1 else 'companies'})...",
+                )
+            prefetch_fundamentals(uncached)
+        for ticker, record in latest.items():
+            results[ticker] = check_thesis(record)
+        if bar_slot is not None:
+            bar_slot.empty()
+        if uncached or CHECKED_KEY not in st.session_state:
+            st.session_state[CHECKED_KEY] = datetime.now(timezone.utc).strftime("%H:%M UTC")
+        return results
+
     fetching = any(needs_fetch(record) for record in latest.values())
     if on_progress:
         on_progress(results)
@@ -143,11 +220,38 @@ def render_alerts(labels, broken=None):
             lines.append(f"- **{ticker}**" + (f": {', '.join(rules)}" if rules else ""))
         st.error("**Review your thesis.** These rules no longer hold:\n" + "\n".join(lines))
     if unavailable:
-        st.warning("**No figures right now**, so these rules were not checked. Try 'Refresh "
-                   "now' later.\n" + "\n".join(f"- **{t}**" for t in unavailable))
+        st.warning("**No figures right now**, so these rules were not checked. "
+                   + ("Use 'Refresh data' below to try again."
+                      if is_public_demo() else "Try 'Refresh now' later.")
+                   + "\n" + "\n".join(f"- **{t}**" for t in unavailable))
 
 
-def render_refresh_row():
+def render_refresh_row(key="demo_refresh_data", tickers=None):
+    if is_public_demo():
+        from src.demo.consent import ensure_session_identity
+        checked_at = st.session_state.get(CHECKED_KEY)
+        if _demo_fundamentals_live():
+            _, session_id = ensure_session_identity()
+            allowed, wait = market_cache.can_refresh(session_id, tickers=tickers)
+            scope = (f"Refresh {tickers[0]} data" if tickers and len(tickers) == 1
+                     else "Refresh data")
+            left, right = st.columns([2.4, 1.4], vertical_alignment="center")
+            if checked_at:
+                left.caption(f"Updated {checked_at} · see About & data sources in sidebar for cache details.")
+            if right.button(
+                scope,
+                key=key,
+                disabled=not allowed,
+                width="stretch",
+                help=(f"Refresh available again in {wait}s."
+                      if not allowed else
+                      "Re-fetch live financial figures, event dates, prices, and SEC filings."),
+            ):
+                refresh(tickers=tickers)
+                st.rerun(scope="app")
+        else:
+            st.caption("Offline mode active — enable Live market data in the sidebar to refresh.")
+        return
     checked = st.session_state.get(CHECKED_KEY)
     st.caption(f"Rules checked at {checked}. Figures and event dates are kept for 1 hour, "
                "SEC filings for 6 hours, EPS from annual reports for 24 hours."
@@ -171,6 +275,9 @@ def render_rule_check(record, result=None):
     """Rule check tab of the open thesis: one line per rule, with the reason for any n/a.
     result is (table, fundamentals) from checked(); returns the result label."""
     table, data = result if result is not None else checked(record)
+    if is_public_demo():
+        from src.demo.demo_ui import render_demo_rule_check
+        return render_demo_rule_check(record, (table, data), COLOURS, STATUS_COLOURS)
     label = overall_result(table)
     st.markdown(f"**Result:** :{COLOURS[label]}-badge[{label}]")
     st.caption("Checks the latest saved version of this thesis.")

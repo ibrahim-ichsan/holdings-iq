@@ -8,11 +8,15 @@ Failures return None and are logged. Nothing raises.
 import logging
 from datetime import datetime, timezone
 
-import yfinance as yf
-
+from config.demo_mode import is_public_demo
 from src.analysis.event_calcs import (
     dividend_summary, earnings_history, recent_split, today_utc, upcoming_earnings)
 from src.validation.tickers import normalise_ticker
+
+try:
+    import yfinance as yf
+except ImportError:
+    yf = None
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +75,12 @@ def get_earnings(ticker):
     symbol = normalise_ticker(ticker)
     if symbol is None:
         return None
+    if is_public_demo():
+        from src.demo.consent import live_yahoo_active
+        if not live_yahoo_active():
+            return None
+    if yf is None:
+        return None
     stock = yf.Ticker(symbol)
     result = _earnings(symbol, _fetch_info(stock), _fetch_earnings_dates(stock), today_utc())
     if result is None:
@@ -83,6 +93,12 @@ def get_corporate_actions(ticker):
     nothing at all; a missing part (e.g. no dividend) is None inside the result."""
     symbol = normalise_ticker(ticker)
     if symbol is None:
+        return None
+    if is_public_demo():
+        from src.demo.consent import live_yahoo_active
+        if not live_yahoo_active():
+            return None
+    if yf is None:
         return None
     stock = yf.Ticker(symbol)
     info, dates, actions = _fetch_info(stock), _fetch_earnings_dates(stock), _fetch_actions(stock)

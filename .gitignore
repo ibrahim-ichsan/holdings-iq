@@ -1,5 +1,6 @@
 # Virtual environment
 .venv/
+.venv-demo/
 venv/
 
 # API credentials
@@ -30,3 +31,8 @@ data/cache/
 
 #Ignore user input files
 data/user/
+data/demo_state/
+
+# Local UAT workbooks and Office lockfiles
+HoldingsIQ_UAT_*.xlsx
+~$*.xlsx

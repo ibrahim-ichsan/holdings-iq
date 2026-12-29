@@ -8,6 +8,9 @@ import logging
 import math
 from pathlib import Path
 
+from config.demo_mode import is_public_demo
+from src.demo.session_state import (
+    get_demo_portfolio, init_demo_portfolio, reset_demo_portfolio, set_demo_portfolio)
 from src.storage.json_io import read_json, write_json_atomic
 from src.validation.tickers import PROVIDER_FAILURES, check_ticker, normalise_ticker
 
@@ -58,6 +61,9 @@ def validate_holding(holding):
     if check.status in PROVIDER_FAILURES:
         error = (f"Could not verify {clean['ticker']}. "
                  "Please check your internet connection and try again.")
+    elif is_public_demo():
+        error = (f"{clean['ticker']} was not found in the supported US company directory. "
+                 "Choose a company from the picker.")
     else:
         error = (f"{clean['ticker']} was not recognised as a US-listed stock "
                  "priced in USD. Please check the ticker.")
@@ -87,7 +93,10 @@ def initialize_portfolio():
     """First run: create data/user/ and copy the demo portfolio if no user file exists.
 
     Never overwrites an existing user file. Returns True if the user file is in place.
+    In public demo mode, initializes session-isolated synthetic state without disk writes.
     """
+    if is_public_demo():
+        return init_demo_portfolio()
     try:
         USER_DIR.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -103,6 +112,8 @@ def initialize_portfolio():
 
 def load_portfolio():
     """Read-only. List of Holding, or None if the user file is missing or invalid."""
+    if is_public_demo():
+        return get_demo_portfolio()
     return _read_holdings(USER_PATH)
 
 
@@ -118,6 +129,8 @@ def save_portfolio(holdings):
             logger.error("Portfolio not saved: %s", error)
             return False
         cleaned.append(clean)
+    if is_public_demo():
+        return set_demo_portfolio(cleaned)
     return write_json_atomic(USER_PATH, cleaned)
 
 
@@ -150,6 +163,8 @@ def add_holding(holding):
 
 def reset_portfolio_to_demo():
     """Replace the user portfolio with the demo portfolio. The UI must confirm first."""
+    if is_public_demo():
+        return reset_demo_portfolio()
     demo = _read_holdings(DEMO_PATH)
     if demo is None:
         return False

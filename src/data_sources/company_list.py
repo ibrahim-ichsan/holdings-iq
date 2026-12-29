@@ -11,6 +11,7 @@ import logging
 import re
 from functools import lru_cache
 
+from config.demo_mode import is_public_demo
 from src.validation.tickers import company_name, normalise_ticker
 
 logger = logging.getLogger(__name__)
@@ -36,7 +37,7 @@ def clean_name(name):
 
 
 @lru_cache(maxsize=1)
-def company_list():
+def _local_company_list():
     """((ticker, name), ...) of companies listed on Nasdaq, NYSE or CBOE, sorted by ticker,
     one entry per ticker, or () when the list cannot be read. Kept for the session."""
     try:
@@ -50,6 +51,23 @@ def company_list():
         if symbol and exchange in LISTED_EXCHANGES and symbol not in found:
             found[symbol] = clean_name(name) or symbol
     return tuple(sorted(found.items()))
+
+
+def company_list():
+    """((ticker, name), ...) of companies for the pickers.
+
+    In public demo mode, uses the offline-capable SEC US-company directory (all seeded
+    ed3dac5 companies + built-in US filers, enriched with SEC's company_tickers.json when
+    SEC EDGAR is enabled and reachable). In local mode, uses the SEC list bundled with
+    edgartools.
+    """
+    if is_public_demo():
+        from src.data_sources.edgar_public import edgar_company_list
+        return edgar_company_list()
+    return _local_company_list()
+
+
+company_list.cache_clear = _local_company_list.cache_clear
 
 
 def display_name(ticker):

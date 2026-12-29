@@ -9,6 +9,7 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 
+from config.demo_mode import is_public_demo
 from config.filing_items import BUYBACK_ITEMS, FILING_FORMS
 from src.analysis.event_calcs import buyback_sentence, filing_labels, item_codes
 from src.data_sources.filings import _edgar_identity
@@ -101,11 +102,17 @@ def _find_buyback(filings):
     return None
 
 
-def get_company_filings(ticker):
+def get_company_filings(ticker, include_buyback=False):
     """Company filings result or None (no EDGAR_IDENTITY, unknown company, or a failure).
     An empty list means EDGAR answered and there were no such filings in the last year."""
     symbol = normalise_ticker(ticker)
     if symbol is None:
+        return None
+    if is_public_demo():
+        from src.data_sources.edgar_public import get_edgar_public_filings
+        from src.demo.consent import live_edgar_active
+        if live_edgar_active():
+            return get_edgar_public_filings(symbol, include_buyback=include_buyback)
         return None
     since = (datetime.now(timezone.utc).date() - timedelta(days=WINDOW_DAYS)).isoformat()
     filings = _fetch_filings(symbol, since)

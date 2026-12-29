@@ -7,6 +7,7 @@ above it.
 import pandas as pd
 import streamlit as st
 
+from config.demo_mode import is_public_demo
 from src.analysis.rule_history import (
     cell_text, history_summary, history_table, negative_equity_footnote)
 from src.validation.thesis_rules import format_rule
@@ -51,6 +52,11 @@ def render_past_years(record, result):
     footnote = negative_equity_footnote(history)
     if footnote:
         st.caption(footnote.replace("*", "\\*", 1))   # a plain star, not markdown
+    if is_public_demo():
+        src = (data or {}).get("source") or "financial statements"
+        st.caption(f"Your current rules applied to past fiscal years ({src}). "
+                   "Trailing P/E has no historical figure because it requires market value at the time.")
+        return
     notes = ["Your current rules, applied to each past fiscal year's annual figures."]
     metrics = {row["metric"] for row in history["rows"]}
     if "eps_growth" in metrics:

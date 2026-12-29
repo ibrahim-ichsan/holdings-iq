@@ -13,20 +13,25 @@ the rows are redrawn as each one finishes and the buttons are added in the last 
 """
 import streamlit as st
 
+from config.demo_mode import is_public_demo
 from src.analysis.rule_checker import (
     RESULT_NOT_MONITORED, RESULT_PARTIAL, RESULT_PASS, RESULT_REVIEW, RESULT_UNAVAILABLE)
 from src.data_sources.company_list import display_name
 from src.storage.thesis_store import latest_by_ticker
-from src.ui.navigation import RULE_TAB, open_stock, write_thesis
-from src.ui.results_pages import COLOURS, check_thesis, needs_fetch, result_label
+from src.ui.navigation import RULE_TAB, THESIS_TAB, open_stock, write_thesis
+from src.ui.results_pages import (
+    COLOURS, check_thesis, needs_fetch, prefetch_fundamentals, result_label)
 from src.ui.thesis_help import position
 
 CHECKING = "Checking…"
 NO_THESIS = "No thesis yet"
+TEXT_ONLY_DISPLAY = "Thesis saved · No rules yet"
 ORDER = [RESULT_REVIEW, RESULT_UNAVAILABLE, RESULT_PARTIAL, RESULT_PASS, RESULT_NOT_MONITORED,
          CHECKING, NO_THESIS]
 PORTFOLIO_WIDTHS = [2.4, 0.7, 0.95, 1.1, 1.5, 1.45]   # the last column fits "Write thesis"
+DEMO_PORTFOLIO_WIDTHS = [2.35, 0.8, 1.05, 1.25, 2.1, 1.35]
 WATCHLIST_WIDTHS = [2.4, 2.75, 1.5, 1.45]       # the Thesis column lines up with the one above
+DEMO_WATCHLIST_WIDTHS = [2.35, 3.1, 2.1, 1.35]
 # A thesis status that does not match the portfolio, said from where the user is looking
 MISMATCH_NOTES = {"considering": "⚠ Thesis says Considering", "purchased": "⚠ Thesis says Purchased"}
 MISMATCH_HELP = {"considering": "You hold this stock, but its thesis status is Considering.",
@@ -75,7 +80,8 @@ def money(value):
 
 
 def badge(label):
-    return f":{COLOURS.get(label, 'gray')}-badge[{label}]"
+    shown = TEXT_ONLY_DISPLAY if (label == RESULT_NOT_MONITORED and is_public_demo()) else label
+    return f":{COLOURS.get(label, 'gray')}-badge[{shown}]"
 
 
 def action(row):
@@ -84,6 +90,8 @@ def action(row):
         return "Write thesis", write_thesis, (row["ticker"],)
     if row["label"] == RESULT_REVIEW:
         return "Review", open_stock, (row["ticker"], RULE_TAB)
+    if row["label"] == RESULT_NOT_MONITORED and is_public_demo():
+        return "Open thesis", open_stock, (row["ticker"], THESIS_TAB)
     return "Open", open_stock, (row["ticker"],)
 
 
@@ -116,36 +124,70 @@ def _button(column, row, with_buttons):
 
 
 def _header(widths, headers):
+    if is_public_demo():
+        with st.container(border=False):
+            st.html('<div class="hiq-desktop-header-marker"></div>')
+            for column, text in zip(st.columns(widths), headers):
+                column.caption(text)
+        return
     for column, text in zip(st.columns(widths), headers):
         column.caption(text)
 
 
+def _metric_cell(column, label, value_html):
+    """Render plain value on desktop and paired label/value row on mobile (<= 640px)."""
+    if is_public_demo():
+        column.html(
+            f'<div class="hiq-m-pair">'
+            f'<span class="hiq-m-label">{label}</span>'
+            f'<span class="hiq-m-val">{value_html}</span>'
+            f'</div>'
+        )
+    else:
+        column.markdown(value_html)
+
+
 def _portfolio_table(rows, held, with_buttons):
+    demo = is_public_demo()
+    widths = DEMO_PORTFOLIO_WIDTHS if demo else PORTFOLIO_WIDTHS
     with st.container(border=True):
-        _header(PORTFOLIO_WIDTHS, PORTFOLIO_HEADERS)
+        if demo:
+            st.html('<div class="hiq-portfolio-table-marker"></div>')
+        _header(widths, PORTFOLIO_HEADERS)
         for row in rows:
-            stock, shares, cost, basis, thesis, button = st.columns(
-                PORTFOLIO_WIDTHS, vertical_alignment="center")
-            with stock:
-                _stock_cell(row, held)
-            shares.markdown(shares_text(row["shares"]))
-            cost.markdown(money(row["avg_cost"]))
-            basis.markdown(money(row["cost_basis"]))
-            thesis.markdown(badge(row["label"]))
-            _button(button, row, with_buttons)
+            row_wrap = st.container(border=False) if not demo else st.container(border=False)
+            with row_wrap:
+                if demo:
+                    st.html('<div class="hiq-holding-row-marker"></div>')
+                stock, shares, cost, basis, thesis, button = st.columns(
+                    widths, vertical_alignment="center")
+                with stock:
+                    _stock_cell(row, held)
+                _metric_cell(shares, "Shares", shares_text(row["shares"]))
+                _metric_cell(cost, "Avg cost", f"${row['avg_cost']:,.2f}" if demo else money(row["avg_cost"]))
+                _metric_cell(basis, "Cost basis", f"${row['cost_basis']:,.2f}" if demo else money(row["cost_basis"]))
+                thesis.markdown(badge(row["label"]))
+                _button(button, row, with_buttons)
 
 
 def _watchlist_table(rows, held, with_buttons):
+    demo = is_public_demo()
+    widths = DEMO_WATCHLIST_WIDTHS if demo else WATCHLIST_WIDTHS
     with st.container(border=True):
-        _header(WATCHLIST_WIDTHS, WATCHLIST_HEADERS)
+        if demo:
+            st.html('<div class="hiq-portfolio-table-marker"></div>')
+        _header(widths, WATCHLIST_HEADERS)
         for row in rows:
-            stock, status, thesis, button = st.columns(WATCHLIST_WIDTHS,
-                                                       vertical_alignment="center")
-            with stock:
-                _stock_cell(row, held)
-            status.markdown(row["record"]["status"].capitalize())
-            thesis.markdown(badge(row["label"]))
-            _button(button, row, with_buttons)
+            with st.container(border=False):
+                if demo:
+                    st.html('<div class="hiq-watchlist-row-marker"></div>')
+                stock, status, thesis, button = st.columns(widths,
+                                                           vertical_alignment="center")
+                with stock:
+                    _stock_cell(row, held)
+                _metric_cell(status, "Status", row["record"]["status"].capitalize())
+                thesis.markdown(badge(row["label"]))
+                _button(button, row, with_buttons)
 
 
 def _draw(slot, holdings, latest, results, with_buttons):
@@ -165,13 +207,26 @@ def _draw(slot, holdings, latest, results, with_buttons):
 
 
 def render_portfolio_tables(holdings, records):
-    """Both tables. Kept results are shown at once; theses still to fetch are checked one
-    by one (same caches as the Thesis page and the sidebar, so nothing is fetched twice)."""
+    """Both tables. Kept results are shown at once; in public_demo mode uncached theses are
+    fetched in a single bounded concurrent batch so the page never stalls sequentially."""
     latest = latest_by_ticker(records)
     results = {t: check_thesis(r) for t, r in latest.items() if not needs_fetch(r)}
     pending = [r for r in latest.values() if needs_fetch(r)]
+    bar_slot = st.empty()
     slot = st.empty()
-    for record in pending:
+    if pending and is_public_demo():
         _draw(slot, holdings, latest, results, with_buttons=False)
-        results[record["ticker"]] = check_thesis(record)
+        bar_slot.progress(
+            0.25,
+            text=f"Loading latest financial figures ({len(pending)} "
+                 f"{'company' if len(pending) == 1 else 'companies'})...",
+        )
+        prefetch_fundamentals([r["ticker"] for r in pending])
+        for record in pending:
+            results[record["ticker"]] = check_thesis(record)
+        bar_slot.empty()
+    else:
+        for record in pending:
+            _draw(slot, holdings, latest, results, with_buttons=False)
+            results[record["ticker"]] = check_thesis(record)
     _draw(slot, holdings, latest, results, with_buttons=True)

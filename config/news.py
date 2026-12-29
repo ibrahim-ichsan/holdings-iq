@@ -15,3 +15,7 @@ GEMINI_COMPANY_LINES = 3        # newest company headlines sent to Explain with 
 GEMINI_INDUSTRY_LINES = 2       # newest industry headlines sent to Explain with AI
 
 FINBERT_MODEL = "ProsusAI/finbert"
+FINBERT_REVISION = "0bc2ac10dda6929bcb1f77ccc43c7ec5c424f031"
+FINBERT_LICENSE = "CC-BY-NC-SA-4.0 (Non-Commercial, ShareAlike)"
+FINBERT_LOCAL_DIR_ENV = "HOLDINGSIQ_FINBERT_LOCAL_DIR"
+FINBERT_LOCAL_ONLY_ENV = "HOLDINGSIQ_FINBERT_LOCAL_ONLY"
